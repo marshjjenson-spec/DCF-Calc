@@ -25,6 +25,7 @@
     { id: 'projections', title: 'Projections', grp: 'Model', icon: 'trend' },
     { id: 'valuation', title: 'DCF engine', grp: 'Model', icon: 'calc' },
     { id: 'sensitivity', title: 'Sensitivity', grp: 'Model', icon: 'grid' },
+    { id: 'montecarlo', title: 'Monte Carlo', grp: 'Model', icon: 'dice' },
     { id: 'summary', title: 'Valuation summary', grp: 'Results', icon: 'target' },
     { id: 'conclusion', title: 'Conclusion & thesis', grp: 'Results', icon: 'scale' },
     { id: 'method', title: 'Fixes & reconciliation', grp: 'Results', icon: 'shield' },
@@ -269,6 +270,7 @@
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
     moon: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
     play: '<path d="M7 4l13 8-13 8z" fill="currentColor"/>',
+    dice: '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.2" fill="currentColor"/><circle cx="15" cy="15" r="1.2" fill="currentColor"/><circle cx="15" cy="9" r="1.2" fill="currentColor"/><circle cx="9" cy="15" r="1.2" fill="currentColor"/>',
     db: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
     logo: '<path d="M4 20V13M9 20V9M14 20V5M19 20V2" stroke-width="3.2"/>',
   };
@@ -2082,6 +2084,173 @@
     return head + `<section class="panel"><div class="panel-head"><h2>Value per share: WACC × terminal growth (Gordon Growth)</h2><span class="footnote">Green = at or above today's price of ${plain(fmt.usd(price))}.</span></div>${t1}<p class="footnote">${note}</p></section>
     <section class="panel"><div class="panel-head"><h2>Value per share and EV: exit multiple × WACC</h2><span class="footnote">Terminal value = ${cur.mode === 'corrected' ? 'year 10' : 'terminal-year'} EBITDA × multiple.</span></div>${t2}</section>`;
   };
+  // ---------- Monte Carlo simulation (formulas in DCFMonteCarlo; this only draws the page) ----------
+  let mcCache = null;
+  function mcState() { cur.mc = DCFMonteCarlo.settings(cur.mc); return cur.mc; }
+  function mcRun() {
+    const { inp } = calc(), S = mcState();
+    const key = JSON.stringify([cur.id, cur.active, cur.mode, S, inp]);
+    if (mcCache && mcCache.key === key) return mcCache;
+    const t0 = Date.now();
+    const sim = DCFMonteCarlo.simulate(inp, cur.active, cur.mode, S);
+    const tor = sim.ok ? DCFMonteCarlo.tornado(inp, cur.active, cur.mode, S) : null;
+    const tgt = isNum(S.target) ? S.target : inp.price;
+    const solve = sim.ok && isNum(tgt) ? DCFMonteCarlo.solveFor(inp, cur.active, cur.mode, tgt, S) : null;
+    const win = sim.ok && isNum(tgt) ? DCFMonteCarlo.winners(sim, tgt) : null;
+    mcCache = { key, sim, tor, solve, win, tgt, ms: Date.now() - t0 };
+    return mcCache;
+  }
+  const mcFmt = (unit, v, d) => !isNum(v) ? '<span class="na">n/a</span>' : unit === 'x' ? v.toFixed(d == null ? 1 : d) + '×' : unit === 'pp' ? (v >= 0 ? '+' : '−') + Math.abs(v * 100).toFixed(d == null ? 2 : d) + ' pts' : (v * 100).toFixed(d == null ? 2 : d) + '%';
+  const mcUsd = v => !isNum(v) ? 'n/a' : (v < 0 ? '−$' : '$') + Math.abs(v).toFixed(2);
+  function mcHistogram(sim, extra) {
+    const H = DCFMonteCarlo.histogram(sim.sorted, 40); if (!H) return '';
+    const P = sim.stats.P, B = sim.base.value, price = sim.price;
+    const marks = [{ v: P[5], l: '5th pct', c: 'var(--bad)', d: '4 3' }, { v: P[50], l: 'Median', c: 'var(--ink)', d: '' }, { v: P[95], l: '95th pct', c: 'var(--muted)', d: '4 3' }];
+    if (isNum(price)) marks.push({ v: price, l: 'Price', c: 'var(--warn)', d: '6 3', top: true });
+    if (isNum(extra)) marks.push({ v: extra, l: 'Target', c: 'var(--input)', d: '2 3', top: true });
+    const lo = Math.min(H.lo, ...marks.map(m => m.v).filter(isNum)), hi = Math.max(H.lo + H.w * H.counts.length, ...marks.map(m => m.v).filter(isNum));
+    const Wd = 760, L = 48, R = 744, top = 56, bot = 260, X = v => L + (v - lo) / (hi - lo) * (R - L);
+    const maxC = Math.max(...H.counts), Y = c => bot - c / maxC * (bot - top);
+    const step = Math.pow(10, Math.floor(Math.log10((hi - lo) / 4))), st = [1, 2, 5, 10].map(m => m * step).find(s => (hi - lo) / s <= 7);
+    let svg = `<svg viewBox="0 0 ${Wd} 296" role="img" aria-label="Distribution of value per share across ${sim.valid} trials">`;
+    for (let t = Math.ceil(lo / st) * st; t <= hi; t += st) svg += `<line x1="${X(t)}" x2="${X(t)}" y1="${top}" y2="${bot}" stroke="var(--line)"/><text x="${X(t)}" y="${bot + 18}" text-anchor="middle" font-size="12" fill="var(--muted)" font-family="IBM Plex Mono, monospace">$${t.toFixed(0)}</text>`;
+    H.counts.forEach((c, i) => {
+      const a = H.lo + i * H.w, b = a + H.w, x0 = X(a) + 1, w = Math.max(1, X(b) - X(a) - 2), tail = b <= P[5] + 1e-9;
+      const lab = `${i === 0 && H.below ? 'Below ' + mcUsd(b) : i === H.counts.length - 1 && H.above ? 'Above ' + mcUsd(a) : mcUsd(a) + ' to ' + mcUsd(b)}: ${c.toLocaleString('en-US')} trials (${(c / sim.valid * 100).toFixed(1)}%)`;
+      svg += `<g><title>${esc(lab)}</title><rect x="${X(a)}" y="${top}" width="${X(b) - X(a)}" height="${bot - top}" fill="transparent"/>${c ? `<rect x="${x0}" y="${Y(c)}" width="${w}" height="${bot - Y(c)}" rx="2" fill="${tail ? 'var(--bad)' : 'var(--accent)'}" fill-opacity="${tail ? 0.55 : 0.8}"/>` : ''}</g>`;
+    });
+    svg += `<line x1="${L}" x2="${R}" y1="${bot}" y2="${bot}" stroke="var(--line-strong)"/>`;
+    const placed = [];
+    marks.filter(m => isNum(m.v)).sort((a, b) => a.v - b.v).forEach(m => {
+      const x = X(m.v), half = (m.l.length + mcUsd(m.v).length + 1) * 3.4 + 6;
+      const y = [14, 30, 46].find(r => !placed.some(q => q.y === r && Math.abs(q.x - x) < q.half + half)) || 14; placed.push({ x, y, half });
+      svg += `<line x1="${x}" x2="${x}" y1="${y + 4}" y2="${bot}" stroke="${m.c}" stroke-width="1.6" ${m.d ? `stroke-dasharray="${m.d}"` : ''}/><text x="${x}" y="${y}" text-anchor="middle" font-size="11.5" fill="var(--ink)">${esc(m.l)} ${mcUsd(m.v)}</text>`;
+    });
+    return svg + '</svg>' + `<p class="footnote">Each bar counts the trials whose value per share falls in that range (hover a bar for the count). Red bars: the worst 5% of trials. ${H.below + H.above ? `The outer 1% of trials (${H.below + H.above}) are gathered into the end bars so the shape stays readable.` : ''}</p>`;
+  }
+  function mcTornado(tor, unitOf) {
+    if (!tor || !tor.rows.length) return '';
+    const rows = tor.rows.filter(r => isNum(r.lo) && isNum(r.hi));
+    const vals = rows.flatMap(r => [r.lo, r.hi]).concat([tor.base]);
+    let lo = Math.min(...vals), hi = Math.max(...vals); const pad = (hi - lo) * 0.12 || 5; lo -= pad; hi += pad;
+    const L = 210, R = 700, X = v => L + (v - lo) / (hi - lo) * (R - L), rowH = 46, top = 34, H = top + rows.length * rowH + 16;
+    let svg = `<svg viewBox="0 0 760 ${H}" role="img" aria-label="Tornado chart: value per share when each driver moves one standard deviation">`;
+    svg += `<rect x="${L}" y="8" width="12" height="12" rx="2" fill="var(--chart-grey)"/><text x="${L + 18}" y="18" font-size="12" fill="var(--ink)">Driver 1σ lower</text><rect x="${L + 140}" y="8" width="12" height="12" rx="2" fill="var(--accent)"/><text x="${L + 158}" y="18" font-size="12" fill="var(--ink)">Driver 1σ higher</text>`;
+    rows.forEach((r, i) => {
+      const y = top + i * rowH + 6, xb = X(tor.base);
+      const seg = (v, fill, lab) => { const a = Math.min(xb, X(v)), w = Math.max(2, Math.abs(X(v) - xb)); return `<g><title>${esc(lab)}</title><rect x="${a}" y="${y}" width="${w}" height="22" rx="3" fill="${fill}"/></g>`; };
+      const d = x => r.kind === 'shift' ? mcFmt('pp', x) : mcFmt(r.unit, x);
+      svg += `<text x="12" y="${y + 10}" font-size="13" fill="var(--ink)">${esc(r.label)}</text><text x="12" y="${y + 26}" font-size="11.5" fill="var(--muted)" font-family="IBM Plex Mono, monospace">${plain(d(r.loX))} to ${plain(d(r.hiX))}</text>`;
+      svg += seg(r.lo, 'var(--chart-grey)', `${r.label} at ${plain(d(r.loX))}: ${mcUsd(r.lo)}`) + seg(r.hi, 'var(--accent)', `${r.label} at ${plain(d(r.hiX))}: ${mcUsd(r.hi)}`);
+      const lx = Math.min(r.lo, r.hi), hx = Math.max(r.lo, r.hi);
+      svg += `<text x="${X(lx) - 6}" y="${y + 15}" text-anchor="end" font-size="11.5" fill="var(--muted)" font-family="IBM Plex Mono, monospace">${mcUsd(lx)}</text><text x="${X(hx) + 6}" y="${y + 15}" font-size="11.5" fill="var(--muted)" font-family="IBM Plex Mono, monospace">${mcUsd(hx)}</text>`;
+    });
+    svg += `<line x1="${X(tor.base)}" x2="${X(tor.base)}" y1="${top - 4}" y2="${H - 8}" stroke="var(--ink)" stroke-width="1.5"/><text x="${X(tor.base)}" y="${H - 1}" text-anchor="middle" font-size="11.5" fill="var(--ink)">Your model ${mcUsd(tor.base)}</text>`;
+    return svg + '</svg>';
+  }
+  P.montecarlo = () => {
+    const { inp, anchors } = calc();
+    const head = `<div><h1>Monte Carlo simulation: ${cur.active} case</h1><p class="lead">Your DCF run thousands of times, each time with a slightly different revenue growth, margin, WACC and terminal assumption. Instead of one value per share you get a range, with the odds of each outcome. Switch scenarios in the top bar.</p></div>`;
+    const nc = needsCalc(); if (nc) return head + nc;
+    const S = mcState(), R = mcRun(), sim = R.sim;
+    if (!sim.ok) return head + `<div class="notice bad"><b>No trial produced a valid value.</b> Narrow the WACC or terminal spreads below: every draw put WACC too close to terminal growth.</div>`;
+    const B = sim.base, I = sim.info, st = sim.stats, P5 = st.P[5], price = sim.price;
+    const det = (id, title, sub, body) => `<details class="panel tool" data-aid="mc-${id}" ${aidOpen['mc-' + id] ? 'open' : ''}><summary><b>${title}</b> <span class="footnote">${sub}</span></summary>${body}</details>`;
+    const intro = det('what', 'New to Monte Carlo? Start here', 'what it does, in plain English', `<div class="prose">
+      <p>Your DCF gives one value per share, but every input behind it is an estimate. A <b>Monte Carlo simulation</b> admits that. It picks a random value for each uncertain driver from a range you set, values the company, writes the answer down, and repeats this ${S.trials.toLocaleString('en-US')} times. The pile of answers shows how wide the outcomes are and how likely each one is.</p>
+      <ol><li><b>Set a spread for each driver</b> below: how far you think it could reasonably be from your estimate.</li>
+      <li><b>Read the distribution</b>: the middle (median), the bad case (5th percentile) and the share of trials above today's price.</li>
+      <li><b>Read the tornado</b> to see which driver matters most, then research that input harder.</li>
+      <li><b>Use the target solver</b> to see what you would have to believe to justify a given price.</li></ol>
+      <p>Every trial is a full run of your own model with the same formulas as the DCF engine page, so the centre of the simulation is your ${esc(cur.active)} case. The draws are repeatable: the same seed always gives the same results.</p></div>`);
+    // inputs
+    const hist = anchors && anchors.g1 ? anchors.g1.vals.filter(isNum) : [], histM = anchors && anchors.em1 ? anchors.em1.vals.filter(isNum) : [];
+    const sdv = a => a.length > 2 ? Math.sqrt(a.reduce((s, x) => s + (x - a.reduce((p, q) => p + q, 0) / a.length) ** 2, 0) / (a.length - 1)) : null;
+    const hint = { growth: sdv(hist), margin: sdv(histM) };
+    const TIP = {
+      growth: 'Typical: 1 to 3 points for a steady company, 3 to 6 for a young or cyclical one.',
+      margin: 'Typical: 1 to 2 points for a stable business, 3 or more where margins swing.',
+      wacc: 'Typical: 0.5 to 1.5 points. Analysts\' beta and risk premium choices often differ by this much.',
+      tg: 'Typical: 0.25 to 0.75 points. Keep the top of the range at or below long-run nominal GDP growth.',
+      exitMult: 'Typical: 1 to 3 turns of EBITDA, roughly the spread of peer multiples.',
+    };
+    const dist = (set) => `<select data-t="mc" data-k="d.${set}.dist" data-unit="choice" id="mc-d-${set}-dist">${[['normal', 'Normal (bell curve)'], ['triangular', 'Triangular'], ['uniform', 'Uniform (flat)']].map(([v, l]) => `<option value="${v}" ${S.d[set].dist === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+    const spreadIn = (set, unit) => `<input type="text" inputmode="decimal" data-t="mc" data-k="d.${set}.spread" data-unit="${unit === 'x' ? 'num' : 'pct'}" id="mc-d-${set}-spread" value="${toInputText(S.d[set].spread, unit === 'x' ? 'num' : 'pct')}" style="width:70px"> ${unit === 'x' ? '×' : 'pts'}`;
+    const drow = k => {
+      const d = I[k], set = d.set, sp = S.d[set], sig = DCFMonteCarlo.sdOf(sp.dist, sp.spread), rg = DCFMonteCarlo.rangeOf(sp.dist, sp.spread);
+      const ctr = d.kind === 'shift' ? `your ${esc(cur.active)} ${k === 'growth' ? 'growth rates' : 'margins'}` : plain(mcFmt(d.unit, d.centre));
+      const lowHi = d.kind === 'shift' ? `${plain(mcFmt('pp', -rg))} to ${plain(mcFmt('pp', rg))}` : `${plain(mcFmt(d.unit, d.centre - rg))} to ${plain(mcFmt(d.unit, d.centre + rg))}`;
+      const h = hint[k];
+      return `<tr${d.active ? '' : ' class="muted"'}><th scope="row"><b>${esc(d.label)}</b><div class="footnote">${esc(d.what)}${d.active ? '' : '. Not used: this forecast comes from the linked three-statement model.'}</div></th><td>${ctr}</td><td>${dist(set)}</td><td>${spreadIn(set, d.unit)}<div class="footnote">${sp.dist === 'normal' ? 'σ (standard deviation)' : `half-width, σ = ${plain(mcFmt(d.unit === 'x' ? 'x' : 'pct', sig))}`}</div></td><td class="footnote">${lowHi}</td>
+        <td class="footnote">${esc(TIP[set])}${isNum(h) ? ` Your history: ${k === 'growth' ? 'growth' : 'EBITDA margin'} varied by ${(h * 100).toFixed(1)} pts (std dev) across the reported years. <button class="btn tiny" data-mc-use="${set}" data-v="${h}">Use ${(h * 100).toFixed(1)} pts</button>` : ''}</td></tr>`;
+    };
+    const num = (k, v, unit, w = 90, extra = '') => `<input type="text" inputmode="decimal" data-t="mc" data-k="${k}" data-unit="${unit}" id="mc-${k.replace(/\./g, '-')}" value="${v == null ? '' : toInputText(v, unit)}" style="width:${w}px" ${extra}>`;
+    const setup = `<section class="panel"><div class="panel-head"><h2>1. How uncertain is each driver?</h2><span class="footnote">The centre is always your own model. The spread is your judgment of how wrong it could be.</span></div>
+      <div class="tbl-wrap"><table class="kv mc"><thead><tr><th style="text-align:left">Driver</th><th style="text-align:left">Centre</th><th style="text-align:left">Shape</th><th style="text-align:left">Spread</th><th style="text-align:left">Range of draws</th><th style="text-align:left">How to choose</th></tr></thead><tbody>${DCFMonteCarlo.DRIVERS.map(drow).join('')}</tbody></table></div>
+      <div class="grid2" style="margin-top:12px"><div><b>Drivers that move together</b> <span class="footnote">correlation from −0.95 to 0.95; 0 = independent</span>
+        <table class="kv mc"><tbody><tr><th scope="row">Growth with margin <div class="footnote">Positive: faster growth usually comes with scale and better margins.</div></th><td>${num('corr.gm', S.corr.gm, 'num', 70)}</td></tr>
+        <tr><th scope="row">WACC with ${esc(I.term.label.toLowerCase())} <div class="footnote">${B.termKey === 'tg' ? 'Positive: higher interest rates often come with higher inflation and nominal growth.' : 'Negative: when discount rates rise, market multiples tend to fall.'}</div></th><td>${num('corr.wt', S.corr.wt, 'num', 70)}</td></tr></tbody></table></div>
+        <div><b>Run settings</b><table class="kv mc"><tbody><tr><th scope="row">Trials <div class="footnote">100 to 50,000. 10,000 gives stable percentiles.</div></th><td>${num('trials', S.trials, 'num', 90)}</td></tr>
+        <tr><th scope="row">Random seed <div class="footnote">Same seed, same results. Change it to check the answer does not depend on luck.</div></th><td>${num('seed', S.seed, 'num', 90)} <button class="btn tiny" data-mc-reseed>New seed</button></td></tr></tbody></table>
+        <p class="footnote">${sim.valid.toLocaleString('en-US')} of ${sim.n.toLocaleString('en-US')} trials valued in ${R.ms} ms.${sim.invalid ? ` ${sim.invalid.toLocaleString('en-US')} were set aside because WACC fell to within 0.5 points of terminal growth (or below zero), where the Gordon formula gives meaningless values. If this is more than a few percent, narrow the WACC or terminal growth spread.` : ''} <button class="btn tiny" data-mc-reset>Reset to suggested spreads</button></p></div></div></section>`;
+    // results
+    const stat = (k, v, s, cls = '') => `<div class="stat ${cls}"><span class="k">${k}</span><span class="v">${v}</span><span class="s">${s}</span></div>`;
+    const vsP = v => isNum(price) ? `${v >= price ? '+' : '−'}${Math.abs((v / price - 1) * 100).toFixed(1)}% vs price` : '';
+    const tiles = `<div class="stats">
+      ${stat('Median value', mcUsd(st.P[50]), `Half the trials above, half below. ${vsP(st.P[50])}`, 'primary')}
+      ${stat('Your model (single run)', mcUsd(B.value), `${cur.active} case with no randomness`)}
+      ${stat('5th percentile (downside)', mcUsd(P5), `1 trial in 20 ends lower. ${vsP(P5)}`)}
+      ${stat('95th percentile (upside)', mcUsd(st.P[95]), `1 trial in 20 ends higher. ${vsP(st.P[95])}`)}
+      ${stat('Trials above today\'s price', isNum(sim.probAbovePrice) ? (sim.probAbovePrice * 100).toFixed(1) + '%' : 'n/a', isNum(price) ? `Price ${mcUsd(price)}` : 'Enter the share price')}
+      ${stat('Middle 80% of trials', `${mcUsd(st.P[10])} – ${mcUsd(st.P[90])}`, `Mean ${mcUsd(st.mean)}, std dev ${mcUsd(st.sd)}`)}</div>`;
+    const pt = `<div class="tbl-wrap"><table class="fin"><thead><tr><th>Percentile</th>${[1, 5, 10, 25, 50, 75, 90, 95, 99].map(p => `<th>${p}th</th>`).join('')}</tr></thead><tbody>
+      <tr class="key"><td>Value per share</td>${[1, 5, 10, 25, 50, 75, 90, 95, 99].map(p => `<td>${mcUsd(st.P[p])}</td>`).join('')}</tr>
+      ${isNum(price) ? `<tr class="sub"><td>vs today's price</td>${[1, 5, 10, 25, 50, 75, 90, 95, 99].map(p => `<td>${fmt.pct(st.P[p] / price - 1)}</td>`).join('')}</tr>` : ''}</tbody></table></div>`;
+    const down = sim.downside;
+    const skew = st.mean - st.P[50];
+    const read = `<ul class="footnote">
+      <li>${isNum(sim.probAbovePrice) ? `<b>${(sim.probAbovePrice * 100).toFixed(0)}% of trials</b> value the shares above today's ${mcUsd(price)}. ${sim.probAbovePrice >= 0.7 ? 'Most reasonable combinations of your inputs support the price.' : sim.probAbovePrice <= 0.3 ? 'Most reasonable combinations of your inputs say the shares are worth less than the price.' : 'The outcome is close to a coin flip: the case for or against the shares rests on which inputs you believe.'}` : 'Enter the share price to compare.'}</li>
+      ${down ? `<li><b>Downside at the 5th percentile:</b> ${mcUsd(down.p5)}, ${down.vsPrice < 0 ? `${Math.abs(down.vsPrice * 100).toFixed(0)}% below today's price, a loss of ${mcUsd(down.loss)} a share` : `still ${(down.vsPrice * 100).toFixed(0)}% above today's price`}. Treat this as a "reasonable bad case" under your own spreads, not a floor.</li>` : ''}
+      <li>The mean is ${mcUsd(st.mean)} and the median ${mcUsd(st.P[50])}. ${Math.abs(skew) / (st.sd || 1) < 0.05 ? 'They are close, so the outcomes are roughly symmetric.' : skew > 0 ? 'The mean is higher because a few very good outcomes pull it up (a long right tail, common in DCFs because value rises steeply as WACC falls toward growth). The median is the better "typical" answer.' : 'The mean is lower because a few very bad outcomes pull it down.'}</li>
+      <li>The median sits ${Math.abs((st.P[50] / B.value - 1) * 100).toFixed(1)}% ${st.P[50] >= B.value ? 'above' : 'below'} your single-run value. A large gap means the model reacts unevenly to good and bad surprises.</li></ul>`;
+    const results = `<section class="panel"><div class="panel-head"><h2>2. Range of values per share</h2><span class="footnote">${sim.valid.toLocaleString('en-US')} trials, ${esc(cur.active)} case</span></div>${tiles}<div style="margin-top:14px">${mcHistogram(sim, isNum(S.target) ? S.target : null)}</div>${pt}${read}</section>`;
+    const tor = R.tor;
+    const top1 = tor && tor.rows[0];
+    const tornado = `<section class="panel"><div class="panel-head"><h2>3. Which driver matters most? (tornado)</h2><span class="footnote">Each driver alone moved one standard deviation (σ) down and up; the others stay at your model's values.</span></div>
+      ${mcTornado(tor)}<p class="footnote">${top1 ? `<b>${esc(top1.label)}</b> moves the value the most (${mcUsd(Math.min(top1.lo, top1.hi))} to ${mcUsd(Math.max(top1.lo, top1.hi))}). Spend your research time there first. ` : ''}The widest bar is not always the "riskiest" input: it is the one where your spread and the model's sensitivity together matter most. See <a href="#sensitivity">Sensitivity</a> for the full WACC × terminal growth grid.</p></section>`;
+    // reverse solve
+    const tgt = R.tgt;
+    const sol = (R.solve || []).map(r => {
+      let warn = '';
+      if (r.reach && r.key === 'term' && B.termKey === 'tg' && isNum(inp.rf && inp.rf[cur.active]) && r.need > inp.rf[cur.active]) warn = 'Above the risk-free rate: hard to defend forever.';
+      if (r.reach && r.key === 'wacc' && r.need < 0.05) warn = 'Below 5%: lower than almost any company\'s cost of capital.';
+      if (r.reach && r.kind === 'shift' && Math.abs(r.change) > 0.05) warn = 'More than 5 points from your estimate in every year: a big call.';
+      const show = x => r.kind === 'shift' ? mcFmt('pp', x) : mcFmt(r.unit, x);
+      const sig = DCFMonteCarlo.sdOf(S.d[I[r.key].set].dist, S.d[I[r.key].set].spread);
+      return `<tr><th scope="row">${esc(r.label)}</th><td>${r.kind === 'shift' ? 'as modelled' : show(r.centre)}</td><td><b>${r.reach ? (r.kind === 'shift' ? show(r.need) + ' every year' : show(r.need)) : '<span class="na">not reachable alone</span>'}</b></td><td>${r.reach ? (r.kind === 'shift' ? '' : plain(mcFmt(r.unit === 'x' ? 'x' : 'pp', r.change))) + (sig > 0 ? ` <span class="footnote">(${r.change < 0 ? "−" : "+"}${Math.abs(r.change / sig).toFixed(1)}σ)</span>` : '') : ''}</td><td class="footnote">${esc(warn)}</td></tr>`;
+    }).join('');
+    const W = R.win;
+    const winT = W ? `<table class="kv num"><thead><tr><th style="text-align:left">Driver</th><th>All trials</th><th>Trials at or above ${mcUsd(tgt)}</th><th>Trials below</th></tr></thead><tbody>${W.rows.map(r => { const show = x => r.kind === 'shift' ? mcFmt('pp', x) : mcFmt(r.unit, x); return `<tr><th scope="row">${esc(r.label)}</th><td>${show(r.all)}</td><td>${show(r.win)}</td><td>${show(r.lose)}</td></tr>`; }).join('')}</tbody></table>` : '';
+    const reverse = `<section class="panel"><div class="panel-head"><h2>4. What would it take to reach a target price?</h2><span class="footnote">Reverse-engineers your model. Leave the target blank to test today's price.</span></div>
+      <p>Target price ${num('target', S.target, 'usd', 100, `placeholder="${isNum(price) ? price.toFixed(2) : ''}"`)} ${isNum(S.target) ? '<button class="btn tiny" data-mc-target-clear>Use today\'s price</button>' : `<span class="footnote">testing today's price ${mcUsd(price)}</span>`}
+      ${W ? ` · <b>${(W.share * 100).toFixed(1)}%</b> of trials reach ${mcUsd(tgt)}.` : ''}</p>
+      <div class="grid2"><div><b>One driver at a time</b><div class="footnote">The value each driver alone must take, with the other three at your model's values. σ shows how many of your standard deviations away that is: beyond 2σ is a stretch under your own spreads.</div>
+        <table class="kv mc"><thead><tr><th style="text-align:left">Driver</th><th style="text-align:left">Your model</th><th style="text-align:left">Needed</th><th style="text-align:left">Change</th><th></th></tr></thead><tbody>${sol}</tbody></table></div>
+      <div><b>What the winning trials have in common</b><div class="footnote">The average draw among trials that reach the target, beside those that do not. The bigger the gap for a driver, the more reaching the target depends on it.</div>${winT}</div></div></section>`;
+    const guide = det('read', 'How to use this in your conclusion', 'turning a range into a recommendation', `<div class="prose">
+      <p><b>Lead with the range, not the point.</b> "Our base case is $X; across 10,000 simulated combinations the median is $Y and 80% of outcomes fall between $A and $B" is more honest than one number.</p>
+      <p><b>Margin of safety.</b> If today's price is below the 5th percentile, even a reasonable bad case supports buying. If it is above the 95th, even optimistic inputs do not justify it.</p>
+      <p><b>Check the hurdles.</b> In the target table, a price that needs a 3σ move in one driver, or several 1σ moves in the same direction, rests on optimism.</p>
+      <p><b>What it cannot do.</b> The simulation only spreads the uncertainty you put in. It does not know about events outside the model (a lost lawsuit, a new competitor), and narrow spreads give false confidence. It is a map of your assumptions, not a forecast of the share price.</p></div>`)
+      + det('mistakes', 'Common mistakes', 'and how to avoid them', `<ul class="prose">
+      <li><b>Spreads too narrow.</b> A WACC spread of 0.1 points makes the answer look precise when it is not. Use the historical ranges and typical values beside each driver.</li>
+      <li><b>Terminal growth that can exceed WACC.</b> As the two get close, values explode. Trials within 0.5 points are set aside and counted above; if many are, your spread is too wide.</li>
+      <li><b>Treating the mean as the answer.</b> DCF outcomes are skewed. Quote the median and the percentiles.</li>
+      <li><b>Ignoring links between drivers.</b> Growth and margins usually rise together; leaving correlation at 0 makes the range too narrow when they do.</li>
+      <li><b>Double counting with scenarios.</b> Your Bear and Bull cases already move these inputs. Run the simulation on each case separately rather than stacking a wide spread on top of the Bear case.</li>
+      <li><b>Changing the seed until you like the answer.</b> With 10,000 trials a new seed should move the median by well under 1%. If it moves more, add trials.</li></ul>`);
+    return head + intro + setup + results + tornado + reverse + guide;
+  };
   function football(all, inp) {
     const st = cur.street;
     const rows = [];
@@ -2217,7 +2386,7 @@
     return DCFConclusion.memo({ company: cur.inputs.company, mode: cur.mode, verdict: V, thesis: T, implied: I, drivers: D, probs: inp.prob, histCagr, reviewItems: R.items.filter(x => x.level !== 'info' && x.level !== 'todo') });
   }
   // the order a DCF is built in: shown as a step bar at the foot of each page
-  const STEPS = ['company', 'historicals', 'assumptions', 'wacc', 'terminal', 'bridge', 'projections', 'valuation', 'sensitivity', 'summary', 'conclusion'];
+  const STEPS = ['company', 'historicals', 'assumptions', 'wacc', 'terminal', 'bridge', 'projections', 'valuation', 'sensitivity', 'montecarlo', 'summary', 'conclusion'];
   const STEP_WHY = {
     company: 'Who you are valuing, the share price and the share count.',
     historicals: 'Five years of history: the anchor for every forecast.',
@@ -2228,6 +2397,7 @@
     projections: 'Check the ten-year forecast reads like a believable business.',
     valuation: 'See how the cash flows are discounted and added up.',
     sensitivity: 'How the value moves with WACC and terminal assumptions.',
+    montecarlo: 'Thousands of runs with uncertain inputs: the range and odds of each value.',
     summary: 'All scenarios side by side, with sanity checks.',
     conclusion: 'Turn the value into a recommendation you can defend.',
   };
@@ -2718,6 +2888,7 @@
     else if (t === 'tool') { const parts = el.dataset.k.split('.'); let o = toolState(); for (let i = 0; i < parts.length - 1; i++) o = o[parts[i]]; o[parts[parts.length - 1]] = v; persist(); setTimeout(render, 0); return; }
     else if (t === 'asof') { const k = el.dataset.k; field = 'asOf.' + k; cur.asOf = cur.asOf || {}; from = cur.asOf[k]; cur.asOf[k] = v; if (k === 'range' && cur.asOf.range && !cur.asOf.price) {} }
     else if (t === 'gc') { gc[el.dataset.k] = v; if (isNum(v) && v < 0) { parseErrors[id] = 'Must be at least 0.'; parseErrors[id + ':raw'] = el.value; } setTimeout(render, 0); return; }
+    else if (t === 'mc') { const parts = el.dataset.k.split('.'); const S = mcState(); let o = S; for (let i = 0; i < parts.length - 1; i++) o = o[parts[i]]; const last = parts[parts.length - 1]; if (v === null && last !== 'target') { render(); return; } o[last] = v; cur.mc = DCFMonteCarlo.settings(S); persist(); setTimeout(render, 0); return; }
     else if (t === 'sens') { const a = el.dataset.k, i = +el.dataset.i; if (v === null) { render(); return; } cur.sens[a][i] = v; persist(); render(); return; }
     if (from !== v) { DCFModel.logChange(cur, field, s, from, v); }
     if (t === 'in' && cur.defaults && cur.defaults[field]) delete cur.defaults[field];
@@ -2792,6 +2963,10 @@
       if (over.length || scope === 'multi') { wUse = Object.assign(u, { text: `${FBY[key].label}: ${targets.map(x => (x === 'single' ? '' : x + ' ') + plain(fmtVal(key, get(x))) + ' → ' + plain(fmtVal(key, want(x)))).join(', ')}.${key === 'optVal' && optionsInShares() ? ' Options are also in the diluted share count: remove them there, or the same options are counted twice.' : ''}` }); render(); const c = document.querySelector('.confirmbar'); if (c) c.scrollIntoView({ block: 'center' }); } else applyWUse(u);
       return;
     }
+    if (b.dataset.mcUse) { const S = mcState(); S.d[b.dataset.mcUse].spread = Math.round(+b.dataset.v * 10000) / 10000; persist(); render(); return; }
+    if (b.dataset.mcReseed !== undefined) { const S = mcState(); S.seed = 1 + Math.floor(Math.random() * 99999); persist(); render(); toast('New seed ' + S.seed + ': compare the median with the last run'); return; }
+    if (b.dataset.mcReset !== undefined) { const t0 = (cur.mc || {}).target; cur.mc = DCFMonteCarlo.settings({ target: t0 }); persist(); render(); return; }
+    if (b.dataset.mcTargetClear !== undefined) { mcState().target = null; persist(); render(); return; }
     if (b.dataset.wuseYes !== undefined) { if (wUse) applyWUse(wUse); return; }
     if (b.dataset.wuseNo !== undefined) { wUse = null; render(); return; }
     if (b.dataset.rfFetch !== undefined) { fetchTreasury(); return; }

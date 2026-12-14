@@ -17,6 +17,24 @@ valuation summary, key drivers with reference values from data, the analyst inpu
 advanced), a football field, a WACC × growth sensitivity grid, scenario results, projected free cash flow and the
 model completion tracker. Light and dark mode are remembered per computer.
 
+## Monte Carlo simulation
+
+**Model → Monte Carlo** runs the analyst's own DCF thousands of times (10,000 by default) for the active scenario,
+each time with a random draw of four drivers: revenue growth and operating margin (shifted by the same points in
+every forecast year), WACC, and terminal growth (or the exit multiple when the scenario uses Exit Multiple). Each
+driver has a shape (normal, triangular or uniform) and a spread set by the analyst, with typical ranges and the
+company's own historical variability beside it; growth and margin, and WACC and the terminal input, can be
+correlated. Every trial is a full `DCF.run`, so a zero spread reproduces the model exactly. The page shows:
+
+- the distribution of value per share, with the median, 5th-percentile downside, 95th percentile and today's price;
+- a percentile table and the share of trials above the price;
+- a tornado chart of each driver moved ±1σ on its own;
+- a target-price solver: the value each driver alone would need to reach a price (default: today's price), and
+  the average draws of the trials that reach it versus those that do not.
+
+Draws use a seeded generator, so results repeat. Trials where WACC falls within 0.5 points of terminal growth are
+set aside and counted. Formulas are in `js/montecarlo.js`; tests in `tests/montecarlo.test.js`.
+
 ## Company data import
 
 Search a company or ticker in the top bar. The import fills **reported figures and market data only**: company
@@ -58,6 +76,7 @@ The model shows Complete, and 100%, only when all of these pass; defaults and pl
 | Path | What it is |
 |---|---|
 | `js/engine.js` | Calculation engine: pure functions, one per workbook sheet. No UI code |
+| `js/montecarlo.js` | Monte Carlo simulation, tornado and target-price solver over the engine. No UI code |
 | `js/model.js` | Input data model, validation, the completion tracker, browser persistence |
 | `js/data.js` | Data providers (FMP, Alpha Vantage, SEC company facts): fetch, map to model figures with sources, apply with provenance |
 | `js/charts.js` | SVG charts: football field, free cash flow, completion ring |

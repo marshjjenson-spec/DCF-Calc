@@ -883,3 +883,10 @@ pre.memo { white-space: pre-wrap; word-break: break-word; font: 12px/1.5 var(--f
   .stepnav .sn-mid { grid-column: 1 / -1; order: -1; }
 }
 input.plain-in { border: 1px solid var(--line-strong); border-radius: 5px; padding: 6px 8px; background: var(--surface); color: var(--ink); font: inherit; }
+/* Monte Carlo simulation */
+.prose p, .prose li { line-height: 1.55; margin: 6px 0; }
+.prose ol, ul.prose { padding-left: 20px; }
+tr.muted th, tr.muted td { opacity: 0.55; }
+table.kv.mc td { color: var(--ink); vertical-align: top; }
+table.kv.mc td .footnote, table.kv.mc td.footnote { color: var(--muted); }
+table.kv.mc input, table.kv.mc select { margin-bottom: 2px; }
